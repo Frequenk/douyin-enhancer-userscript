@@ -34,6 +34,7 @@ export class ConfigManager {
                     blockTags: this.loadBlockTagsSetting(),
                     blockAIGenerated: this.loadBlockAIGeneratedSetting(),
                     blockAIContained: this.loadBlockAIContainedSetting(),
+                    blockShopping: this.loadBlockShoppingSetting(),
                     blockAIDeclared: this.loadBlockAIDeclaredSetting(),
                     blockPersonalOpinion: this.loadBlockPersonalOpinionSetting(),
                     blockFictional: this.loadBlockFictionalSetting()
@@ -385,6 +386,15 @@ export class ConfigManager {
         saveBlockAIContainedSetting(enabled) {
             this.config.blockKeywords.blockAIContained = enabled;
             settingsStorage.setItem('douyin_block_ai_contained_enabled', enabled.toString());
+        }
+
+        loadBlockShoppingSetting() {
+            return settingsStorage.getItem('douyin_block_shopping_enabled') === 'true';
+        }
+
+        saveBlockShoppingSetting(enabled) {
+            this.config.blockKeywords.blockShopping = enabled;
+            settingsStorage.setItem('douyin_block_shopping_enabled', enabled.toString());
         }
 
         loadBlockAIDeclaredSetting() {

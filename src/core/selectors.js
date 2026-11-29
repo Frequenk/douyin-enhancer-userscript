@@ -13,7 +13,8 @@ export const SELECTORS = {
         adIndicator: 'svg[viewBox="0 0 30 16"]',
         videoElement: 'video',
         videoDesc: '[data-e2e="video-desc"]',
-        officialContentIndicator: '.safetyBar'
+        officialContentIndicator: '.safetyBar',
+        shoppingAnchor: '.xgplayer-shop-anchor'
     };
 
     // ========== 视频控制器 ==========

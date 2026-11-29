@@ -6,8 +6,8 @@
 // @match *://*.iesdouyin.com/*
 // @exclude *://lf-zt.douyin.com*
 // @grant none
-// @version 6.1
-// @changelog 数据缓存目录授权失效时，可直接对上次选中的目录重新授权，无需重新选择路径。
+// @version 6.2
+// @changelog 内容屏蔽的「平台提示」新增「购物标签」选项，默认关闭。全局关闭某个关键字检测范围时，对应的局部选项置灰并保留勾选。关键字列表按添加顺序倒序显示。
 // @description 自动跳过直播、内容屏蔽（关键字/作者声明/平台提示，可自动不感兴趣）、跳过广告、最高分辨率、直播净化、分辨率筛选、AI智能筛选（支持智谱/Ollama）、极速模式、每日统计及本地目录同步
 // @author Frequenk
 // @license GPL-3.0 License
@@ -651,6 +651,7 @@
     "douyin_block_fictional_enabled",
     "douyin_block_name_enabled",
     "douyin_block_personal_opinion_enabled",
+    "douyin_block_shopping_enabled",
     "douyin_block_tags_enabled",
     "douyin_blocked_keyword_scopes",
     "douyin_blocked_keywords",
@@ -819,6 +820,7 @@
           blockTags: this.loadBlockTagsSetting(),
           blockAIGenerated: this.loadBlockAIGeneratedSetting(),
           blockAIContained: this.loadBlockAIContainedSetting(),
+          blockShopping: this.loadBlockShoppingSetting(),
           blockAIDeclared: this.loadBlockAIDeclaredSetting(),
           blockPersonalOpinion: this.loadBlockPersonalOpinionSetting(),
           blockFictional: this.loadBlockFictionalSetting()
@@ -1106,6 +1108,13 @@
       this.config.blockKeywords.blockAIContained = enabled;
       settingsStorage.setItem("douyin_block_ai_contained_enabled", enabled.toString());
     }
+    loadBlockShoppingSetting() {
+      return settingsStorage.getItem("douyin_block_shopping_enabled") === "true";
+    }
+    saveBlockShoppingSetting(enabled) {
+      this.config.blockKeywords.blockShopping = enabled;
+      settingsStorage.setItem("douyin_block_shopping_enabled", enabled.toString());
+    }
     loadBlockAIDeclaredSetting() {
       return settingsStorage.getItem("douyin_block_ai_declared_enabled") === "true";
     }
@@ -1184,7 +1193,8 @@
     adIndicator: 'svg[viewBox="0 0 30 16"]',
     videoElement: "video",
     videoDesc: '[data-e2e="video-desc"]',
-    officialContentIndicator: ".safetyBar"
+    officialContentIndicator: ".safetyBar",
+    shoppingAnchor: ".xgplayer-shop-anchor"
   };
 
   // src/utils/dom.js
@@ -2882,6 +2892,12 @@
     }
     showKeywordDialog() {
       const blockConfig = this.config.get("blockKeywords");
+      const scopeLabels = { name: "\u540D\u79F0", desc: "\u7B80\u4ECB", tags: "\u6807\u7B7E" };
+      const globalScopes = {
+        name: blockConfig.blockName,
+        desc: blockConfig.blockDesc,
+        tags: blockConfig.blockTags
+      };
       const keywords = blockConfig.keywords;
       let tempKeywords = [...keywords];
       let tempKeywordScopes = Object.fromEntries(tempKeywords.map((keyword) => [
@@ -2902,29 +2918,20 @@
                                 <button data-index="${index}" class="delete-keyword" style="padding: 5px 10px; background: #ff4757;
                                         color: white; border: none; border-radius: 4px; cursor: pointer;">\u5220\u9664</button>
                             </div>
-                            <div style="display: flex; align-items: center; gap: 14px; margin-top: 8px;
+                            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 8px;
                                    padding-left: 2px; color: rgba(255, 255, 255, 0.78); font-size: 12px;">
-                                <label style="display: inline-flex; align-items: center; cursor: pointer;">
-                                    <input type="checkbox" data-index="${index}" data-scope="name"
-                                           class="keyword-scope-checkbox" ${tempKeywordScopes[keyword].name ? "checked" : ""}
-                                           style="margin-right: 4px;">
-                                    \u540D\u79F0
-                                </label>
-                                <label style="display: inline-flex; align-items: center; cursor: pointer;">
-                                    <input type="checkbox" data-index="${index}" data-scope="desc"
-                                           class="keyword-scope-checkbox" ${tempKeywordScopes[keyword].desc ? "checked" : ""}
-                                           style="margin-right: 4px;">
-                                    \u7B80\u4ECB
-                                </label>
-                                <label style="display: inline-flex; align-items: center; cursor: pointer;">
-                                    <input type="checkbox" data-index="${index}" data-scope="tags"
-                                           class="keyword-scope-checkbox" ${tempKeywordScopes[keyword].tags ? "checked" : ""}
-                                           style="margin-right: 4px;">
-                                    \u6807\u7B7E
-                                </label>
+                                ${Object.entries(scopeLabels).map(([scope, label]) => `
+                                    <label style="display: inline-flex; align-items: center;
+                                           ${globalScopes[scope] ? "cursor: pointer;" : "opacity: 0.6; cursor: not-allowed;"}">
+                                        <input type="checkbox" data-index="${index}" data-scope="${scope}"
+                                               class="keyword-scope-checkbox" ${tempKeywordScopes[keyword][scope] ? "checked" : ""}
+                                               ${globalScopes[scope] ? "" : "disabled"} style="margin-right: 4px;">
+                                        ${label}${globalScopes[scope] ? "" : "\uFF08\u5168\u5C40\u5DF2\u5173\u95ED\uFF09"}
+                                    </label>
+                                `).join("")}
                             </div>
                         </div>
-                    `).join("");
+                    `).reverse().join("");
         container.onclick = (e) => {
           if (e.target.classList.contains("delete-keyword")) {
             e.stopPropagation();
@@ -2947,11 +2954,9 @@
         };
       };
       const pressREnabled = this.config.get("blockKeywords").pressR;
-      const blockNameEnabled = this.config.get("blockKeywords").blockName;
-      const blockDescEnabled = this.config.get("blockKeywords").blockDesc;
-      const blockTagsEnabled = this.config.get("blockKeywords").blockTags;
       const blockAIGeneratedEnabled = this.config.get("blockKeywords").blockAIGenerated;
       const blockAIContainedEnabled = this.config.get("blockKeywords").blockAIContained;
+      const blockShoppingEnabled = this.config.get("blockKeywords").blockShopping;
       const blockAIDeclaredEnabled = this.config.get("blockKeywords").blockAIDeclared;
       const blockPersonalOpinionEnabled = this.config.get("blockKeywords").blockPersonalOpinion;
       const blockFictionalEnabled = this.config.get("blockKeywords").blockFictional;
@@ -3003,25 +3008,27 @@
                                style="margin-right: 8px; transform: scale(1.2);">
                         \u4F5C\u54C1\u542B AI \u751F\u6210\u5185\u5BB9
                     </label>
+                    <label style="display: flex; align-items: center; cursor: pointer; color: white; font-size: 13px;">
+                        <input type="checkbox" class="block-shopping-checkbox" ${blockShoppingEnabled ? "checked" : ""}
+                               style="margin-right: 8px; transform: scale(1.2);">
+                        \u8D2D\u7269\u6807\u7B7E
+                    </label>
                 </div>
 
                 <div style="margin-bottom: 15px; padding: 10px; background: rgba(255, 255, 255, 0.05); border-radius: 6px;">
-                    <div style="color: rgba(255, 255, 255, 0.7); font-size: 12px; margin-bottom: 8px;">\u5173\u952E\u5B57\u68C0\u6D4B\u8303\u56F4\uFF1A</div>
-                    <label style="display: flex; align-items: center; cursor: pointer; color: white; font-size: 13px; margin-bottom: 6px;">
-                        <input type="checkbox" class="block-name-checkbox" ${blockNameEnabled ? "checked" : ""}
-                               style="margin-right: 8px; transform: scale(1.2);">
-                        \u5C4F\u853D\u540D\u79F0\uFF08\u8D26\u53F7\u6635\u79F0\uFF09
-                    </label>
-                    <label style="display: flex; align-items: center; cursor: pointer; color: white; font-size: 13px; margin-bottom: 6px;">
-                        <input type="checkbox" class="block-desc-checkbox" ${blockDescEnabled ? "checked" : ""}
-                               style="margin-right: 8px; transform: scale(1.2);">
-                        \u5C4F\u853D\u7B80\u4ECB\uFF08\u89C6\u9891\u63CF\u8FF0\u6587\u6848\uFF09
-                    </label>
-                    <label style="display: flex; align-items: center; cursor: pointer; color: white; font-size: 13px;">
-                        <input type="checkbox" class="block-tags-checkbox" ${blockTagsEnabled ? "checked" : ""}
-                               style="margin-right: 8px; transform: scale(1.2);">
-                        \u5C4F\u853D\u6807\u7B7E\uFF08#\u8BDD\u9898\u6807\u7B7E\uFF09
-                    </label>
+                    <div style="color: rgba(255, 255, 255, 0.7); font-size: 12px; margin-bottom: 8px;">\u5168\u5C40\u5173\u952E\u5B57\u68C0\u6D4B\u8303\u56F4</div>
+                    <div style="display: flex; flex-wrap: wrap; gap: 8px 14px; color: white; font-size: 13px;">
+                        ${Object.entries(scopeLabels).map(([scope, label]) => `
+                            <label style="display: inline-flex; align-items: center; cursor: pointer;">
+                                <input type="checkbox" class="global-keyword-scope-checkbox" data-scope="${scope}"
+                                       ${globalScopes[scope] ? "checked" : ""} style="margin-right: 4px;">
+                                ${label}
+                            </label>
+                        `).join("")}
+                    </div>
+                    <div style="margin-top: 8px; color: rgba(255, 255, 255, 0.7); font-size: 12px;">
+                        \u5173\u95ED\u67D0\u4E2A\u8303\u56F4\u540E\uFF0C\u6240\u6709\u5173\u952E\u5B57\u5728\u8BE5\u8303\u56F4\u5185\u6682\u505C\u68C0\u6D4B\uFF0C\u539F\u6709\u52FE\u9009\u4F1A\u4FDD\u7559\u3002
+                    </div>
                 </div>
 
                 <div style="display: flex; gap: 10px; margin-bottom: 10px;">
@@ -3036,21 +3043,20 @@
             `;
       const dialog = UIFactory.createDialog("keyword-setting-dialog", "\u5185\u5BB9\u5C4F\u853D\u8BBE\u7F6E", content, () => {
         const pressRCheckbox = dialog.querySelector(".press-r-checkbox");
-        const blockNameCheckbox = dialog.querySelector(".block-name-checkbox");
-        const blockDescCheckbox = dialog.querySelector(".block-desc-checkbox");
-        const blockTagsCheckbox = dialog.querySelector(".block-tags-checkbox");
         const blockAIGeneratedCheckbox = dialog.querySelector(".block-ai-generated-checkbox");
         const blockAIContainedCheckbox = dialog.querySelector(".block-ai-contained-checkbox");
+        const blockShoppingCheckbox = dialog.querySelector(".block-shopping-checkbox");
         const blockAIDeclaredCheckbox = dialog.querySelector(".block-ai-declared-checkbox");
         const blockPersonalOpinionCheckbox = dialog.querySelector(".block-personal-opinion-checkbox");
         const blockFictionalCheckbox = dialog.querySelector(".block-fictional-checkbox");
         this.config.saveKeywords(tempKeywords, tempKeywordScopes);
+        this.config.saveBlockNameSetting(globalScopes.name);
+        this.config.saveBlockDescSetting(globalScopes.desc);
+        this.config.saveBlockTagsSetting(globalScopes.tags);
         this.config.savePressRSetting(pressRCheckbox.checked);
-        this.config.saveBlockNameSetting(blockNameCheckbox.checked);
-        this.config.saveBlockDescSetting(blockDescCheckbox.checked);
-        this.config.saveBlockTagsSetting(blockTagsCheckbox.checked);
         this.config.saveBlockAIGeneratedSetting(blockAIGeneratedCheckbox.checked);
         this.config.saveBlockAIContainedSetting(blockAIContainedCheckbox.checked);
+        this.config.saveBlockShoppingSetting(blockShoppingCheckbox.checked);
         this.config.saveBlockAIDeclaredSetting(blockAIDeclaredCheckbox.checked);
         this.config.saveBlockPersonalOpinionSetting(blockPersonalOpinionCheckbox.checked);
         this.config.saveBlockFictionalSetting(blockFictionalCheckbox.checked);
@@ -3060,6 +3066,13 @@
       dialog.style.maxHeight = "85vh";
       dialog.style.overflowY = "auto";
       dialog.style.boxSizing = "border-box";
+      for (const checkbox of dialog.querySelectorAll(".global-keyword-scope-checkbox")) {
+        checkbox.addEventListener("click", (e) => e.stopPropagation());
+        checkbox.addEventListener("change", () => {
+          globalScopes[checkbox.dataset.scope] = checkbox.checked;
+          updateList();
+        });
+      }
       const addKeyword = () => {
         const input = dialog.querySelector(".keyword-input");
         const keyword = input.value.trim();
@@ -3067,6 +3080,7 @@
           tempKeywords.push(keyword);
           tempKeywordScopes[keyword] = createDefaultKeywordScopes();
           updateList();
+          dialog.querySelector(".keyword-list").scrollTop = 0;
           input.value = "";
         }
       };
@@ -3084,15 +3098,6 @@
         e.stopPropagation();
       });
       dialog.querySelector(".press-r-checkbox").addEventListener("click", (e) => {
-        e.stopPropagation();
-      });
-      dialog.querySelector(".block-name-checkbox").addEventListener("click", (e) => {
-        e.stopPropagation();
-      });
-      dialog.querySelector(".block-desc-checkbox").addEventListener("click", (e) => {
-        e.stopPropagation();
-      });
-      dialog.querySelector(".block-tags-checkbox").addEventListener("click", (e) => {
         e.stopPropagation();
       });
       dialog.querySelector(".block-ai-generated-checkbox").addEventListener("click", (e) => {
@@ -3410,7 +3415,8 @@
     { key: "blockFictional", text: "\u865A\u6784\u6F14\u7ECE\uFF0C\u4EC5\u4F9B\u5A31\u4E50", reason: "\u865A\u6784\u6F14\u7ECE\u5185\u5BB9" },
     { key: "blockAIGenerated", text: "\u7591\u4F3C\u4F7F\u7528\u4E86AI\u751F\u6210\u6280\u672F\uFF0C\u8BF7\u8C28\u614E\u7504\u522B", reason: "\u7591\u4F3C AI \u751F\u6210\u5185\u5BB9" },
     { key: "blockAIContained", text: "\u4F5C\u54C1\u542BAI\u751F\u6210\u5185\u5BB9", reason: "\u4F5C\u54C1\u542B AI \u751F\u6210\u5185\u5BB9" },
-    { key: "blockAIDeclared", text: "\u5185\u5BB9\u7531AI\u751F\u6210", reason: "\u4F5C\u8005\u58F0\u660E\u7684 AI \u751F\u6210\u5185\u5BB9" }
+    { key: "blockAIDeclared", text: "\u5185\u5BB9\u7531AI\u751F\u6210", reason: "\u4F5C\u8005\u58F0\u660E\u7684 AI \u751F\u6210\u5185\u5BB9" },
+    { key: "blockShopping", selector: SELECTORS.shoppingAnchor, reason: "\u8D2D\u7269\u6807\u7B7E" }
   ];
   var VideoDetectionStrategies = class {
     constructor(config, videoController, notificationManager, statsTracker = null) {
@@ -3434,7 +3440,7 @@
       if (!OFFICIAL_CONTENT_RULES.some((rule) => blockConfig[rule.key]))
         return false;
       const labels = Array.from(container.querySelectorAll(SELECTORS.officialContentIndicator)).map((element) => element.textContent.replace(/\s+/g, "").replace(/^作者声明：/, ""));
-      const matchedRule = OFFICIAL_CONTENT_RULES.find((rule) => blockConfig[rule.key] && labels.includes(rule.text));
+      const matchedRule = OFFICIAL_CONTENT_RULES.find((rule) => blockConfig[rule.key] && (rule.selector ? container.querySelector(rule.selector) : labels.includes(rule.text)));
       if (!matchedRule)
         return false;
       this.officialContentHandled = true;

@@ -1576,6 +1576,12 @@ export class UIFactory {
 
         showKeywordDialog() {
             const blockConfig = this.config.get('blockKeywords');
+            const scopeLabels = { name: '名称', desc: '简介', tags: '标签' };
+            const globalScopes = {
+                name: blockConfig.blockName,
+                desc: blockConfig.blockDesc,
+                tags: blockConfig.blockTags
+            };
             const keywords = blockConfig.keywords;
             let tempKeywords = [...keywords];
             let tempKeywordScopes = Object.fromEntries(tempKeywords.map(keyword => [
@@ -1600,29 +1606,20 @@ export class UIFactory {
                                 <button data-index="${index}" class="delete-keyword" style="padding: 5px 10px; background: #ff4757;
                                         color: white; border: none; border-radius: 4px; cursor: pointer;">删除</button>
                             </div>
-                            <div style="display: flex; align-items: center; gap: 14px; margin-top: 8px;
+                            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 8px;
                                    padding-left: 2px; color: rgba(255, 255, 255, 0.78); font-size: 12px;">
-                                <label style="display: inline-flex; align-items: center; cursor: pointer;">
-                                    <input type="checkbox" data-index="${index}" data-scope="name"
-                                           class="keyword-scope-checkbox" ${tempKeywordScopes[keyword].name ? 'checked' : ''}
-                                           style="margin-right: 4px;">
-                                    名称
-                                </label>
-                                <label style="display: inline-flex; align-items: center; cursor: pointer;">
-                                    <input type="checkbox" data-index="${index}" data-scope="desc"
-                                           class="keyword-scope-checkbox" ${tempKeywordScopes[keyword].desc ? 'checked' : ''}
-                                           style="margin-right: 4px;">
-                                    简介
-                                </label>
-                                <label style="display: inline-flex; align-items: center; cursor: pointer;">
-                                    <input type="checkbox" data-index="${index}" data-scope="tags"
-                                           class="keyword-scope-checkbox" ${tempKeywordScopes[keyword].tags ? 'checked' : ''}
-                                           style="margin-right: 4px;">
-                                    标签
-                                </label>
+                                ${Object.entries(scopeLabels).map(([scope, label]) => `
+                                    <label style="display: inline-flex; align-items: center;
+                                           ${globalScopes[scope] ? 'cursor: pointer;' : 'opacity: 0.6; cursor: not-allowed;'}">
+                                        <input type="checkbox" data-index="${index}" data-scope="${scope}"
+                                               class="keyword-scope-checkbox" ${tempKeywordScopes[keyword][scope] ? 'checked' : ''}
+                                               ${globalScopes[scope] ? '' : 'disabled'} style="margin-right: 4px;">
+                                        ${label}${globalScopes[scope] ? '' : '（全局已关闭）'}
+                                    </label>
+                                `).join('')}
                             </div>
                         </div>
-                    `).join('');
+                    `).reverse().join('');
 
                 // 使用事件委托来处理删除和单条关键字范围。
                 container.onclick = (e) => {
@@ -1649,11 +1646,9 @@ export class UIFactory {
             };
 
             const pressREnabled = this.config.get('blockKeywords').pressR;
-            const blockNameEnabled = this.config.get('blockKeywords').blockName;
-            const blockDescEnabled = this.config.get('blockKeywords').blockDesc;
-            const blockTagsEnabled = this.config.get('blockKeywords').blockTags;
             const blockAIGeneratedEnabled = this.config.get('blockKeywords').blockAIGenerated;
             const blockAIContainedEnabled = this.config.get('blockKeywords').blockAIContained;
+            const blockShoppingEnabled = this.config.get('blockKeywords').blockShopping;
             const blockAIDeclaredEnabled = this.config.get('blockKeywords').blockAIDeclared;
             const blockPersonalOpinionEnabled = this.config.get('blockKeywords').blockPersonalOpinion;
             const blockFictionalEnabled = this.config.get('blockKeywords').blockFictional;
@@ -1706,25 +1701,27 @@ export class UIFactory {
                                style="margin-right: 8px; transform: scale(1.2);">
                         作品含 AI 生成内容
                     </label>
+                    <label style="display: flex; align-items: center; cursor: pointer; color: white; font-size: 13px;">
+                        <input type="checkbox" class="block-shopping-checkbox" ${blockShoppingEnabled ? 'checked' : ''}
+                               style="margin-right: 8px; transform: scale(1.2);">
+                        购物标签
+                    </label>
                 </div>
 
                 <div style="margin-bottom: 15px; padding: 10px; background: rgba(255, 255, 255, 0.05); border-radius: 6px;">
-                    <div style="color: rgba(255, 255, 255, 0.7); font-size: 12px; margin-bottom: 8px;">关键字检测范围：</div>
-                    <label style="display: flex; align-items: center; cursor: pointer; color: white; font-size: 13px; margin-bottom: 6px;">
-                        <input type="checkbox" class="block-name-checkbox" ${blockNameEnabled ? 'checked' : ''}
-                               style="margin-right: 8px; transform: scale(1.2);">
-                        屏蔽名称（账号昵称）
-                    </label>
-                    <label style="display: flex; align-items: center; cursor: pointer; color: white; font-size: 13px; margin-bottom: 6px;">
-                        <input type="checkbox" class="block-desc-checkbox" ${blockDescEnabled ? 'checked' : ''}
-                               style="margin-right: 8px; transform: scale(1.2);">
-                        屏蔽简介（视频描述文案）
-                    </label>
-                    <label style="display: flex; align-items: center; cursor: pointer; color: white; font-size: 13px;">
-                        <input type="checkbox" class="block-tags-checkbox" ${blockTagsEnabled ? 'checked' : ''}
-                               style="margin-right: 8px; transform: scale(1.2);">
-                        屏蔽标签（#话题标签）
-                    </label>
+                    <div style="color: rgba(255, 255, 255, 0.7); font-size: 12px; margin-bottom: 8px;">全局关键字检测范围</div>
+                    <div style="display: flex; flex-wrap: wrap; gap: 8px 14px; color: white; font-size: 13px;">
+                        ${Object.entries(scopeLabels).map(([scope, label]) => `
+                            <label style="display: inline-flex; align-items: center; cursor: pointer;">
+                                <input type="checkbox" class="global-keyword-scope-checkbox" data-scope="${scope}"
+                                       ${globalScopes[scope] ? 'checked' : ''} style="margin-right: 4px;">
+                                ${label}
+                            </label>
+                        `).join('')}
+                    </div>
+                    <div style="margin-top: 8px; color: rgba(255, 255, 255, 0.7); font-size: 12px;">
+                        关闭某个范围后，所有关键字在该范围内暂停检测，原有勾选会保留。
+                    </div>
                 </div>
 
                 <div style="display: flex; gap: 10px; margin-bottom: 10px;">
@@ -1740,22 +1737,21 @@ export class UIFactory {
 
             const dialog = UIFactory.createDialog('keyword-setting-dialog', '内容屏蔽设置', content, () => {
                 const pressRCheckbox = dialog.querySelector('.press-r-checkbox');
-                const blockNameCheckbox = dialog.querySelector('.block-name-checkbox');
-                const blockDescCheckbox = dialog.querySelector('.block-desc-checkbox');
-                const blockTagsCheckbox = dialog.querySelector('.block-tags-checkbox');
                 const blockAIGeneratedCheckbox = dialog.querySelector('.block-ai-generated-checkbox');
                 const blockAIContainedCheckbox = dialog.querySelector('.block-ai-contained-checkbox');
+                const blockShoppingCheckbox = dialog.querySelector('.block-shopping-checkbox');
                 const blockAIDeclaredCheckbox = dialog.querySelector('.block-ai-declared-checkbox');
                 const blockPersonalOpinionCheckbox = dialog.querySelector('.block-personal-opinion-checkbox');
                 const blockFictionalCheckbox = dialog.querySelector('.block-fictional-checkbox');
 
                 this.config.saveKeywords(tempKeywords, tempKeywordScopes);
+                this.config.saveBlockNameSetting(globalScopes.name);
+                this.config.saveBlockDescSetting(globalScopes.desc);
+                this.config.saveBlockTagsSetting(globalScopes.tags);
                 this.config.savePressRSetting(pressRCheckbox.checked);
-                this.config.saveBlockNameSetting(blockNameCheckbox.checked);
-                this.config.saveBlockDescSetting(blockDescCheckbox.checked);
-                this.config.saveBlockTagsSetting(blockTagsCheckbox.checked);
                 this.config.saveBlockAIGeneratedSetting(blockAIGeneratedCheckbox.checked);
                 this.config.saveBlockAIContainedSetting(blockAIContainedCheckbox.checked);
+                this.config.saveBlockShoppingSetting(blockShoppingCheckbox.checked);
                 this.config.saveBlockAIDeclaredSetting(blockAIDeclaredCheckbox.checked);
                 this.config.saveBlockPersonalOpinionSetting(blockPersonalOpinionCheckbox.checked);
                 this.config.saveBlockFictionalSetting(blockFictionalCheckbox.checked);
@@ -1767,6 +1763,14 @@ export class UIFactory {
             dialog.style.overflowY = 'auto';
             dialog.style.boxSizing = 'border-box';
 
+            for (const checkbox of dialog.querySelectorAll('.global-keyword-scope-checkbox')) {
+                checkbox.addEventListener('click', e => e.stopPropagation());
+                checkbox.addEventListener('change', () => {
+                    globalScopes[checkbox.dataset.scope] = checkbox.checked;
+                    updateList();
+                });
+            }
+
             const addKeyword = () => {
                 const input = dialog.querySelector('.keyword-input');
                 const keyword = input.value.trim();
@@ -1774,6 +1778,7 @@ export class UIFactory {
                     tempKeywords.push(keyword);
                     tempKeywordScopes[keyword] = createDefaultKeywordScopes();
                     updateList();
+                    dialog.querySelector('.keyword-list').scrollTop = 0;
                     input.value = '';
                 }
             };
@@ -1796,15 +1801,6 @@ export class UIFactory {
 
             // 防止复选框点击时关闭弹窗
             dialog.querySelector('.press-r-checkbox').addEventListener('click', (e) => {
-                e.stopPropagation();
-            });
-            dialog.querySelector('.block-name-checkbox').addEventListener('click', (e) => {
-                e.stopPropagation();
-            });
-            dialog.querySelector('.block-desc-checkbox').addEventListener('click', (e) => {
-                e.stopPropagation();
-            });
-            dialog.querySelector('.block-tags-checkbox').addEventListener('click', (e) => {
                 e.stopPropagation();
             });
             dialog.querySelector('.block-ai-generated-checkbox').addEventListener('click', (e) => {

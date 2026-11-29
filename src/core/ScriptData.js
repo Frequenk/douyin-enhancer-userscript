@@ -16,6 +16,7 @@ const settingsKeys = new Set([
     'douyin_block_fictional_enabled',
     'douyin_block_name_enabled',
     'douyin_block_personal_opinion_enabled',
+    'douyin_block_shopping_enabled',
     'douyin_block_tags_enabled',
     'douyin_blocked_keyword_scopes',
     'douyin_blocked_keywords',

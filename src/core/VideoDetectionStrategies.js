@@ -6,7 +6,8 @@ const OFFICIAL_CONTENT_RULES = [
     { key: 'blockFictional', text: '虚构演绎，仅供娱乐', reason: '虚构演绎内容' },
     { key: 'blockAIGenerated', text: '疑似使用了AI生成技术，请谨慎甄别', reason: '疑似 AI 生成内容' },
     { key: 'blockAIContained', text: '作品含AI生成内容', reason: '作品含 AI 生成内容' },
-    { key: 'blockAIDeclared', text: '内容由AI生成', reason: '作者声明的 AI 生成内容' }
+    { key: 'blockAIDeclared', text: '内容由AI生成', reason: '作者声明的 AI 生成内容' },
+    { key: 'blockShopping', selector: SELECTORS.shoppingAnchor, reason: '购物标签' }
 ];
 
 export class VideoDetectionStrategies {
@@ -32,7 +33,9 @@ export class VideoDetectionStrategies {
 
             const labels = Array.from(container.querySelectorAll(SELECTORS.officialContentIndicator))
                 .map(element => element.textContent.replace(/\s+/g, '').replace(/^作者声明：/, ''));
-            const matchedRule = OFFICIAL_CONTENT_RULES.find(rule => blockConfig[rule.key] && labels.includes(rule.text));
+            const matchedRule = OFFICIAL_CONTENT_RULES.find(rule => blockConfig[rule.key] && (
+                rule.selector ? container.querySelector(rule.selector) : labels.includes(rule.text)
+            ));
             if (!matchedRule) return false;
 
             this.officialContentHandled = true;
