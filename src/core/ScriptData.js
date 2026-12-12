@@ -7,6 +7,7 @@ const settingsKeys = new Set([
     'douyin_ai_content',
     'douyin_ai_model',
     'douyin_ai_provider',
+    'douyin_ai_providers',
     'douyin_auto_clean_screen_enabled',
     'douyin_auto_like_enabled',
     'douyin_block_ai_contained_enabled',

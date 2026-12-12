@@ -55,8 +55,8 @@ function notifyRouteChange() {
 }
 
 function patchHistoryMethod(methodName) {
-    const original = window.history[methodName];
-    window.history[methodName] = function (...args) {
+    const original = unsafeWindow.history[methodName];
+    unsafeWindow.history[methodName] = function (...args) {
         const result = original.apply(this, args);
         notifyRouteChange();
         return result;

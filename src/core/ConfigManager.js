@@ -1,3 +1,4 @@
+import { AI_PRESETS } from '../ai/AIProviders.js';
 import { settingsStorage } from './ScriptData.js';
 
 export class ConfigManager {
@@ -49,12 +50,7 @@ export class ConfigManager {
                     enabled: this.getDefaultEnabledState('aiPreference'),
                     key: 'aiPreference',
                     content: this.loadAiContent(),
-                    provider: this.loadAiProvider(),
-                    // Ollama 配置
-                    model: this.loadAiModel(),
-                    // 智谱配置
-                    zhipuApiKey: this.loadZhipuApiKey(),
-                    zhipuModel: this.loadZhipuModel(),
+                    ...this.loadAiProviders(),
                     autoLike: this.loadAutoLikeSetting()
                 },
                 speedMode: {
@@ -236,21 +232,31 @@ export class ConfigManager {
             return settingsStorage.getItem('douyin_ai_content') || '露脸的美女';
         }
 
-        loadAiProvider() {
-            // 默认 ollama，保持向后兼容
-            return settingsStorage.getItem('douyin_ai_provider') || 'ollama';
+        loadAiProviders() {
+            const saved = settingsStorage.getItem('douyin_ai_providers');
+            if (saved !== null) return JSON.parse(saved);
+
+            const settings = {
+                activeProviderId: settingsStorage.getItem('douyin_ai_provider') || 'ollama',
+                providers: [
+                    {
+                        ...AI_PRESETS.ollama, id: 'ollama',
+                        model: settingsStorage.getItem('douyin_ai_model') || AI_PRESETS.ollama.model
+                    },
+                    {
+                        ...AI_PRESETS.zhipu, id: 'zhipu',
+                        model: settingsStorage.getItem('douyin_zhipu_model') || AI_PRESETS.zhipu.model,
+                        apiKey: settingsStorage.getItem('douyin_zhipu_api_key') || ''
+                    }
+                ]
+            };
+            settingsStorage.setItem('douyin_ai_providers', JSON.stringify(settings));
+            return settings;
         }
 
-        loadAiModel() {
-            return settingsStorage.getItem('douyin_ai_model') || 'qwen3-vl:4b';
-        }
-
-        loadZhipuApiKey() {
-            return settingsStorage.getItem('douyin_zhipu_api_key') || '';
-        }
-
-        loadZhipuModel() {
-            return settingsStorage.getItem('douyin_zhipu_model') || 'glm-4.6v-flash';
+        getAiProvider() {
+            const { providers, activeProviderId } = this.config.aiPreference;
+            return providers.find(provider => provider.id === activeProviderId);
         }
 
         loadTargetResolution() {
@@ -320,24 +326,10 @@ export class ConfigManager {
             settingsStorage.setItem('douyin_ai_content', content);
         }
 
-        saveAiProvider(provider) {
-            this.config.aiPreference.provider = provider;
-            settingsStorage.setItem('douyin_ai_provider', provider);
-        }
-
-        saveAiModel(model) {
-            this.config.aiPreference.model = model;
-            settingsStorage.setItem('douyin_ai_model', model);
-        }
-
-        saveZhipuApiKey(apiKey) {
-            this.config.aiPreference.zhipuApiKey = apiKey;
-            settingsStorage.setItem('douyin_zhipu_api_key', apiKey);
-        }
-
-        saveZhipuModel(model) {
-            this.config.aiPreference.zhipuModel = model;
-            settingsStorage.setItem('douyin_zhipu_model', model);
+        saveAiProviders(providers, activeProviderId) {
+            const settings = { providers, activeProviderId };
+            settingsStorage.setItem('douyin_ai_providers', JSON.stringify(settings));
+            Object.assign(this.config.aiPreference, settings);
         }
 
         saveTargetResolution(resolution) {

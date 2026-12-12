@@ -28,6 +28,7 @@ export class DouyinEnhancer {
             this.videoController = new VideoController(this.notificationManager, this.statsTracker);
             this.uiManager = new UIManager(this.config, this.videoController, this.notificationManager, this.statsTracker);
             this.aiDetector = new AIDetector(this.videoController, this.config);
+            this.uiManager.onAiSettingsSaved = () => this.aiDetector.reset();
             this.strategies = new VideoDetectionStrategies(this.config, this.videoController, this.notificationManager, this.statsTracker);
 
             this.lastVideoUrl = '';

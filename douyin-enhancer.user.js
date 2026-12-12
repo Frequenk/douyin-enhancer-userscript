@@ -5,10 +5,14 @@
 // @match *://*.douyin.com/*
 // @match *://*.iesdouyin.com/*
 // @exclude *://lf-zt.douyin.com*
-// @grant none
-// @version 6.2
-// @changelog 内容屏蔽的「平台提示」新增「购物标签」选项，默认关闭。全局关闭某个关键字检测范围时，对应的局部选项置灰并保留勾选。关键字列表按添加顺序倒序显示。
-// @description 自动跳过直播、内容屏蔽（关键字/作者声明/平台提示，可自动不感兴趣）、跳过广告、最高分辨率、直播净化、分辨率筛选、AI智能筛选（支持智谱/Ollama）、极速模式、每日统计及本地目录同步
+// @grant GM_xmlhttpRequest
+// @grant unsafeWindow
+// @connect 127.0.0.1
+// @connect localhost
+// @connect open.bigmodel.cn
+// @version 6.3
+// @changelog AI 喜好支持添加、编辑和切换多个提供商，新增 BASALT 预设、自定义 OpenAI 兼容视觉模型和连接测试。升级自动保留原有 Ollama、智谱配置及当前选择。使用本地服务时请允许油猴访问本机。
+// @description 自动跳过直播、内容屏蔽（关键字/作者声明/平台提示，可自动不感兴趣）、跳过广告、最高分辨率、直播净化、分辨率筛选、AI智能筛选（支持 OpenAI 兼容视觉模型）、极速模式、每日统计及本地目录同步
 // @author Frequenk
 // @license GPL-3.0 License
 // @run-at document-start
@@ -642,6 +646,7 @@
     "douyin_ai_content",
     "douyin_ai_model",
     "douyin_ai_provider",
+    "douyin_ai_providers",
     "douyin_auto_clean_screen_enabled",
     "douyin_auto_like_enabled",
     "douyin_block_ai_contained_enabled",
@@ -785,6 +790,73 @@
     }
   };
 
+  // src/ai/AIProviders.js
+  var AI_PRESETS = {
+    ollama: { name: "Ollama", baseUrl: "http://localhost:11434/v1", model: "qwen3-vl:4b", apiKey: "" },
+    zhipu: { name: "\u667A\u8C31", baseUrl: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4.6v-flash", apiKey: "" },
+    basalt: { name: "BASALT", baseUrl: "http://127.0.0.1:8081/v1", model: "qwen4-35b-a3b", apiKey: "" }
+  };
+  function validateProvider({ name, baseUrl, model, apiKey }) {
+    if (!name || !model)
+      throw new Error("\u8BF7\u586B\u5199\u540D\u79F0\u548C\u89C6\u89C9\u6A21\u578B");
+    if (!/^https?:\/\//i.test(baseUrl) || !URL.canParse(baseUrl))
+      throw new Error("\u8BF7\u8F93\u5165\u5B8C\u6574\u7684 HTTP \u6216 HTTPS \u5730\u5740");
+    if ([AI_PRESETS.zhipu.baseUrl, AI_PRESETS.basalt.baseUrl].includes(baseUrl) && !apiKey) {
+      throw new Error("\u8BF7\u586B\u5199 API Key");
+    }
+  }
+  function postChat(url, headers, body) {
+    if (!["localhost", "127.0.0.1", "open.bigmodel.cn"].includes(url.hostname)) {
+      return fetch(url, { method: "POST", headers, body, signal: AbortSignal.timeout(6e4) });
+    }
+    return new Promise((resolve, reject) => {
+      GM_xmlhttpRequest({
+        method: "POST",
+        url: url.href,
+        headers,
+        data: body,
+        anonymous: true,
+        timeout: 6e4,
+        onload: (res) => resolve(new Response(res.responseText, { status: res.status })),
+        onerror: () => reject(new Error(`\u65E0\u6CD5\u8FDE\u63A5 ${url.origin}\uFF0C\u8BF7\u68C0\u67E5\u670D\u52A1\u548C\u6CB9\u7334\u8BBF\u95EE\u6743\u9650`)),
+        ontimeout: () => reject(new Error("AI \u8BF7\u6C42\u8D85\u65F6\uFF0860 \u79D2\uFF09"))
+      });
+    });
+  }
+  async function classifyImage(provider, content, imageUrl) {
+    validateProvider(provider);
+    const { model, baseUrl, apiKey } = provider;
+    const headers = { "Content-Type": "application/json" };
+    if (apiKey)
+      headers.Authorization = `Bearer ${apiKey}`;
+    const response = await postChat(new URL(`${baseUrl}/chat/completions`), headers, JSON.stringify({
+      model,
+      stream: false,
+      messages: [{
+        role: "user",
+        content: [
+          { type: "text", text: `\u8FD9\u662F${content}\u5417?\u56DE\u7B54\u300E\u662F\u300F\u6216\u8005\u300E\u4E0D\u662F\u300F,\u4E0D\u8981\u8BF4\u4EFB\u4F55\u591A\u4F59\u7684\u5B57\u7B26` },
+          { type: "image_url", image_url: { url: imageUrl } }
+        ]
+      }]
+    }));
+    if (!response.ok) {
+      const rawResponse = await response.text();
+      let error;
+      try {
+        error = JSON.parse(rawResponse).error;
+      } catch {
+      }
+      throw Object.assign(new Error((error == null ? void 0 : error.message) || rawResponse || `HTTP ${response.status}`), {
+        status: response.status,
+        code: error == null ? void 0 : error.code,
+        rawResponse
+      });
+    }
+    const result = await response.json();
+    return result.choices[0].message.content.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+  }
+
   // src/core/ConfigManager.js
   var ConfigManager = class {
     constructor() {
@@ -835,12 +907,7 @@
           enabled: this.getDefaultEnabledState("aiPreference"),
           key: "aiPreference",
           content: this.loadAiContent(),
-          provider: this.loadAiProvider(),
-          // Ollama 配置
-          model: this.loadAiModel(),
-          // 智谱配置
-          zhipuApiKey: this.loadZhipuApiKey(),
-          zhipuModel: this.loadZhipuModel(),
+          ...this.loadAiProviders(),
           autoLike: this.loadAutoLikeSetting()
         },
         speedMode: {
@@ -991,17 +1058,32 @@
     loadAiContent() {
       return settingsStorage.getItem("douyin_ai_content") || "\u9732\u8138\u7684\u7F8E\u5973";
     }
-    loadAiProvider() {
-      return settingsStorage.getItem("douyin_ai_provider") || "ollama";
+    loadAiProviders() {
+      const saved = settingsStorage.getItem("douyin_ai_providers");
+      if (saved !== null)
+        return JSON.parse(saved);
+      const settings = {
+        activeProviderId: settingsStorage.getItem("douyin_ai_provider") || "ollama",
+        providers: [
+          {
+            ...AI_PRESETS.ollama,
+            id: "ollama",
+            model: settingsStorage.getItem("douyin_ai_model") || AI_PRESETS.ollama.model
+          },
+          {
+            ...AI_PRESETS.zhipu,
+            id: "zhipu",
+            model: settingsStorage.getItem("douyin_zhipu_model") || AI_PRESETS.zhipu.model,
+            apiKey: settingsStorage.getItem("douyin_zhipu_api_key") || ""
+          }
+        ]
+      };
+      settingsStorage.setItem("douyin_ai_providers", JSON.stringify(settings));
+      return settings;
     }
-    loadAiModel() {
-      return settingsStorage.getItem("douyin_ai_model") || "qwen3-vl:4b";
-    }
-    loadZhipuApiKey() {
-      return settingsStorage.getItem("douyin_zhipu_api_key") || "";
-    }
-    loadZhipuModel() {
-      return settingsStorage.getItem("douyin_zhipu_model") || "glm-4.6v-flash";
+    getAiProvider() {
+      const { providers, activeProviderId } = this.config.aiPreference;
+      return providers.find((provider) => provider.id === activeProviderId);
     }
     loadTargetResolution() {
       return settingsStorage.getItem("douyin_target_resolution") || "4K";
@@ -1054,21 +1136,10 @@
       this.config.aiPreference.content = content;
       settingsStorage.setItem("douyin_ai_content", content);
     }
-    saveAiProvider(provider) {
-      this.config.aiPreference.provider = provider;
-      settingsStorage.setItem("douyin_ai_provider", provider);
-    }
-    saveAiModel(model) {
-      this.config.aiPreference.model = model;
-      settingsStorage.setItem("douyin_ai_model", model);
-    }
-    saveZhipuApiKey(apiKey) {
-      this.config.aiPreference.zhipuApiKey = apiKey;
-      settingsStorage.setItem("douyin_zhipu_api_key", apiKey);
-    }
-    saveZhipuModel(model) {
-      this.config.aiPreference.zhipuModel = model;
-      settingsStorage.setItem("douyin_zhipu_model", model);
+    saveAiProviders(providers, activeProviderId) {
+      const settings = { providers, activeProviderId };
+      settingsStorage.setItem("douyin_ai_providers", JSON.stringify(settings));
+      Object.assign(this.config.aiPreference, settings);
     }
     saveTargetResolution(resolution) {
       this.config.onlyResolution.resolution = resolution;
@@ -1340,6 +1411,194 @@
     }
   };
 
+  // src/ui/AIProviderDialog.js
+  function testImage() {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 128;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "red";
+    ctx.fillRect(0, 0, 128, 128);
+    return canvas.toDataURL("image/jpeg");
+  }
+  function showAIProviderDialog(ui, factory) {
+    const ai = ui.config.get("aiPreference");
+    const providers = [...ai.providers];
+    let activeId = ai.activeProviderId;
+    let editingId;
+    const presets = { ...AI_PRESETS, custom: { name: "", model: "", baseUrl: "", apiKey: "" } };
+    const content = `
+        <style>
+            .ai-preference-dialog {width:min(420px,90vw);max-height:88vh;overflow:auto;box-sizing:border-box;color:white;font-size:14px}
+            .ai-preference-dialog section {display:grid;gap:12px}
+            .ai-preference-dialog [hidden] {display:none!important}
+            .ai-preference-dialog .ai-row {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+            .ai-preference-dialog .ai-item {background:#ffffff0e;border-radius:8px;padding:10px;margin-bottom:6px}
+            .ai-preference-dialog button {cursor:pointer;color:white;background:#ffffff19;padding:5px 9px;border:0;border-radius:5px}
+            .ai-preference-dialog button:hover {background:#ffffff33}
+            .ai-preference-dialog button:disabled {opacity:.45;cursor:default}
+            .ai-preference-dialog input:not([type=radio],[type=checkbox]) {box-sizing:border-box;width:100%;padding:8px;margin-top:5px;background:#ffffff15;border:1px solid #ffffff40;color:white;border-radius:5px}
+            .ai-preference-dialog input {accent-color:#fe2c55}
+            .ai-preference-dialog small {display:block;color:#bbb;line-height:1.6;overflow-wrap:anywhere}
+        </style>
+        <section class="ai-main">
+            <div class="ai-row" style="justify-content:space-between">AI \u63D0\u4F9B\u5546<button class="ai-add">\uFF0B \u6DFB\u52A0\u63D0\u4F9B\u5546</button></div>
+            <div class="ai-list"></div>
+            <label>\u60F3\u770B\u4EC0\u4E48\u5185\u5BB9\uFF1F<input class="ai-content-input" placeholder="\u4F8B\u5982\uFF1A\u98CE\u666F\u3001\u732B\u54AA"></label>
+            <label><input type="checkbox" class="auto-like-checkbox"> \u5224\u5B9A\u4E3A\u559C\u6B22\u65F6\u81EA\u52A8\u70B9\u8D5E\uFF08Z \u952E\uFF09</label>
+        </section>
+        <section class="ai-editor" hidden>
+            <div class="ai-row">${Object.entries(presets).map(([id, p]) => `<button data-preset="${id}">${p.name || "\u81EA\u5B9A\u4E49"}</button>`).join("")}</div>
+            <label>\u540D\u79F0<input name="name"></label>
+            <label>Base URL<input name="baseUrl" placeholder="https://example.com/v1"></label>
+            <small>\u81EA\u52A8\u8FFD\u52A0 /chat/completions\u3002\u8BF7\u4EC5\u4F7F\u7528\u53EF\u4FE1\u5730\u5740\u3002</small>
+            <label>API Key\uFF08\u6309\u670D\u52A1\u8981\u6C42\u586B\u5199\uFF09<input name="apiKey" type="password" autocomplete="off"></label>
+            <small>\u5BC6\u94A5\u4EE5\u660E\u6587\u4FDD\u5B58\uFF0C\u5F00\u542F\u76EE\u5F55\u540C\u6B65\u540E\u4F1A\u5199\u5165\u8BBE\u7F6E\u6587\u4EF6\u3002</small>
+            <label>\u89C6\u89C9\u6A21\u578B<input name="model" list="ai-model-options"></label>
+            <datalist id="ai-model-options"></datalist>
+            <div class="ai-row"><button class="ai-test">\u6D4B\u8BD5\u8FDE\u63A5</button><button class="ai-guide">\u667A\u8C31\u6CE8\u518C\u6559\u7A0B</button></div>
+            <small class="ai-result" role="status"></small>
+            <div class="ai-row"><button class="ai-apply" style="background:#fe2c55">\u5E94\u7528\u5230\u5217\u8868</button><button class="ai-back">\u53D6\u6D88\u7F16\u8F91</button></div>
+        </section>
+        <small class="ai-error" role="alert" style="color:#ff8297"></small>
+    `;
+    const dialog = factory.createDialog("ai-preference-dialog", "\u8BBE\u7F6E AI \u559C\u597D", content, () => {
+      const contentValue = preference.value.trim();
+      const selected = providers.find((p) => p.id === activeId);
+      try {
+        if (!contentValue)
+          throw new Error("\u8BF7\u8F93\u5165\u60F3\u770B\u7684\u5185\u5BB9");
+        validateProvider(selected);
+      } catch (error) {
+        warning.textContent = error.message;
+        return false;
+      }
+      ui.config.saveAiProviders(providers, activeId);
+      ui.config.saveAiContent(contentValue);
+      ui.config.saveAutoLikeSetting(autoLike.checked);
+      ui.onAiSettingsSaved();
+      ui.notificationManager.showMessage(`\u{1F916} AI \u559C\u597D\u5DF2\u4FDD\u5B58 \xB7 ${selected.name}`);
+      return true;
+    });
+    if (!dialog)
+      return;
+    const find = (selector) => dialog.querySelector(selector);
+    const main = find(".ai-main");
+    const editor = find(".ai-editor");
+    const footer = find(".dialog-confirm").parentElement;
+    const list = find(".ai-list");
+    const preference = find(".ai-content-input");
+    const autoLike = find(".auto-like-checkbox");
+    const warning = find(".ai-error");
+    const result = find(".ai-result");
+    const test = find(".ai-test");
+    const fields = [...editor.querySelectorAll("input")];
+    preference.value = ai.content;
+    autoLike.checked = ai.autoLike;
+    find(".dialog-confirm").textContent = "\u4FDD\u5B58";
+    dialog.addEventListener("click", (e) => e.stopPropagation());
+    function renderList() {
+      editor.hidden = true;
+      main.hidden = footer.hidden = false;
+      warning.textContent = "";
+      list.replaceChildren();
+      for (const provider of providers) {
+        const row = document.createElement("div");
+        row.className = "ai-row ai-item";
+        row.innerHTML = `
+                <label class="ai-row" style="flex:1;min-width:0;cursor:pointer">
+                    <input type="radio" name="dy-ai-provider">
+                    <span style="flex:1;overflow-wrap:anywhere">${factory.escapeHtml(provider.name)}<small>${factory.escapeHtml(provider.model)}</small></span>
+                </label>
+                <button class="edit">\u7F16\u8F91</button><button class="remove">\u5220\u9664</button>`;
+        const radio = row.querySelector("input");
+        radio.checked = provider.id === activeId;
+        radio.onchange = () => {
+          activeId = provider.id;
+          warning.textContent = "";
+        };
+        row.querySelector(".edit").onclick = () => openEditor(provider);
+        const remove = row.querySelector(".remove");
+        remove.disabled = providers.length === 1;
+        if (remove.disabled)
+          remove.title = "\u8BF7\u81F3\u5C11\u4FDD\u7559\u4E00\u4E2A\u63D0\u4F9B\u5546";
+        remove.onclick = () => {
+          providers.splice(providers.indexOf(provider), 1);
+          if (activeId === provider.id)
+            activeId = providers[0].id;
+          renderList();
+        };
+        list.append(row);
+      }
+    }
+    function updateHints() {
+      const url = find("[name=baseUrl]").value.trim().replace(/\/+$/, "");
+      const models = {
+        [AI_PRESETS.ollama.baseUrl]: ["qwen3-vl:4b", "qwen2.5vl:7b"],
+        [AI_PRESETS.zhipu.baseUrl]: ["glm-4.6v-flash", "glm-4.6v-flashx", "glm-4.6v"],
+        [AI_PRESETS.basalt.baseUrl]: [AI_PRESETS.basalt.model]
+      };
+      find("#ai-model-options").replaceChildren(...(models[url] || []).map((model) => new Option(model, model)));
+      find(".ai-guide").hidden = url !== AI_PRESETS.zhipu.baseUrl;
+      warning.textContent = result.textContent = "";
+    }
+    function fill(provider) {
+      for (const field of fields)
+        field.value = provider[field.name];
+      updateHints();
+    }
+    function openEditor(provider) {
+      editingId = provider.id;
+      main.hidden = footer.hidden = true;
+      editor.hidden = false;
+      fill(provider);
+    }
+    function readProvider() {
+      const provider = Object.fromEntries(fields.map((field) => [field.name, field.value.trim()]));
+      provider.baseUrl = provider.baseUrl.replace(/\/+$/, "");
+      validateProvider(provider);
+      return provider;
+    }
+    find(".ai-add").onclick = () => openEditor(presets.custom);
+    find(".ai-back").onclick = renderList;
+    find(".ai-guide").onclick = () => factory.showZhipuGuideDialog();
+    for (const button of editor.querySelectorAll("[data-preset]")) {
+      button.onclick = () => fill(presets[button.dataset.preset]);
+    }
+    editor.oninput = updateHints;
+    find(".ai-apply").onclick = () => {
+      try {
+        const provider = readProvider();
+        if (editingId) {
+          providers[providers.findIndex((p) => p.id === editingId)] = { ...provider, id: editingId };
+        } else {
+          activeId = crypto.randomUUID();
+          providers.push({ ...provider, id: activeId });
+        }
+        renderList();
+      } catch (error) {
+        warning.textContent = error.message;
+      }
+    };
+    test.onclick = async () => {
+      warning.textContent = "";
+      test.disabled = true;
+      result.textContent = "\u6B63\u5728\u53D1\u9001\u7EAF\u7EA2\u8272\u6D4B\u8BD5\u56FE\u7247\u2026";
+      try {
+        const answer = await classifyImage(readProvider(), "\u7EA2\u8272\u56FE\u7247", testImage());
+        if (answer !== "\u662F" && answer !== "\u4E0D\u662F")
+          throw new Error(`\u6A21\u578B\u672A\u6309\u8981\u6C42\u56DE\u7B54\u201C\u662F\u201D\u6216\u201C\u4E0D\u662F\u201D\uFF1A${answer}`);
+        if (result.textContent)
+          result.textContent = answer === "\u662F" ? "\u8FDE\u63A5\u6210\u529F\uFF0C\u56FE\u7247\u8BC6\u522B\u6B63\u786E" : "\u5DF2\u8FDE\u63A5\uFF0C\u6A21\u578B\u672A\u6B63\u786E\u8BC6\u522B\u7EA2\u8272\u56FE\u7247";
+      } catch (error) {
+        if (result.textContent)
+          result.textContent = error.message;
+      } finally {
+        test.disabled = false;
+      }
+    };
+    renderList();
+  }
+
   // src/stats/StatsTracker.js
   var StatsTracker = class {
     constructor(store = new StatsStore(), options = {}) {
@@ -1472,11 +1731,11 @@
   };
 
   // src/ui/UIManager.js
-  var UIFactory = class _UIFactory {
+  var UIFactory = class {
     static escapeHtml(value) {
       return String(value != null ? value : "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
     }
-    static buildZhipuErrorDetails(errorDetails = {}) {
+    static buildAiErrorDetails(errorDetails = {}) {
       const rows = [];
       if (errorDetails.status) {
         rows.push(`
@@ -1714,7 +1973,7 @@
       });
     }
     // 错误提示弹窗，根据服务商显示不同内容
-    static showErrorDialog(provider = "ollama", errorDetails = null) {
+    static showErrorDialog(providerName, errorDetails) {
       const dialog = document.createElement("div");
       dialog.className = "error-dialog-" + Date.now();
       dialog.style.cssText = `
@@ -1736,99 +1995,13 @@
                 box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
                 font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
             `;
-      if (provider === "zhipu") {
-        const errorDetailsHtml = this.buildZhipuErrorDetails(errorDetails);
-        const zhipuErrorContent = errorDetailsHtml || `
-                    <div style="background: rgba(254,44,85,0.08); border: 1px solid rgba(254,44,85,0.25); padding: 15px; border-radius: 8px; margin-bottom: 20px;">
-                        <div style="color: rgba(255,255,255,0.8); line-height: 1.6;">\u672A\u83B7\u53D6\u5230\u5177\u4F53\u62A5\u9519\u5185\u5BB9</div>
-                    </div>
-                `;
-        dialog.innerHTML = `
-                    <div style="text-align: center; margin-bottom: 20px;">
-                        <div style="font-size: 32px; margin-bottom: 10px;">\u26A0\uFE0F \u667A\u8C31 API \u8C03\u7528\u5931\u8D25</div>
-                        <p style="color: #aaa; font-size: 13px;">\u4EE5\u4E0B\u4E3A\u63A5\u53E3\u8FD4\u56DE\u7684\u5177\u4F53\u62A5\u9519\u4FE1\u606F</p>
-                    </div>
-
-                    ${zhipuErrorContent}
-
-                    <div style="text-align: center;">
-                        <button class="zhipu-guide-btn" style="
-                            background: transparent;
-                            color: #fe2c55;
-                            border: 1px solid #fe2c55;
-                            padding: 8px 20px;
-                            border-radius: 6px;
-                            cursor: pointer;
-                            font-size: 13px;
-                            margin-right: 10px;
-                        ">\u67E5\u770B\u6CE8\u518C\u6559\u7A0B</button>
-                        <button class="error-dialog-close" style="
-                            background: #fe2c55;
-                            color: white;
-                            border: none;
-                            padding: 8px 20px;
-                            border-radius: 6px;
-                            cursor: pointer;
-                            font-size: 13px;
-                        ">\u5173\u95ED</button>
-                    </div>
-                `;
-      } else {
-        const commonStyle = `background: rgba(255, 255, 255, 0.1); padding: 8px; border-radius: 4px; font-family: monospace; margin: 5px 0; display: block; user-select: text;`;
-        const h3Style = `color: #fe2c55; margin: 15px 0 8px 0; font-size: 15px; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 5px;`;
-        dialog.innerHTML = `
-                    <div style="text-align: center; margin-bottom: 20px;">
-                        <div style="font-size: 32px; margin-bottom: 10px;">\u26A0\uFE0F \u8FDE\u63A5\u5931\u8D25</div>
-                        <p style="color: #aaa; font-size: 13px;">\u8BF7\u786E\u4FDD <a href="https://ollama.com/" target="_blank" style="color: #fe2c55;">Ollama</a> \u5DF2\u8FD0\u884C\u5E76\u914D\u7F6E\u8DE8\u57DF\u8BBF\u95EE</p>
-                    </div>
-
-                    <div style="background: rgba(0,0,0,0.3); padding: 15px; border-radius: 8px; margin-bottom: 20px;">
-                        <h3 style="${h3Style}">\u{1F5A5}\uFE0F Windows \u914D\u7F6E</h3>
-                        <ol style="padding-left: 20px; margin: 0; line-height: 1.6;">
-                            <li>\u6253\u5F00 <strong>\u63A7\u5236\u9762\u677F</strong> -> \u7CFB\u7EDF -> \u9AD8\u7EA7\u7CFB\u7EDF\u8BBE\u7F6E -> \u73AF\u5883\u53D8\u91CF</li>
-                            <li>\u5728 <strong>\u7528\u6237\u53D8\u91CF</strong> \u70B9\u51FB\u65B0\u5EFA\uFF0C\u6DFB\u52A0\u4E24\u4E2A\u53D8\u91CF\uFF1A
-                                <div style="${commonStyle}">
-                                    OLLAMA_HOST = 0.0.0.0<br>
-                                    OLLAMA_ORIGINS = *
-                                </div>
-                            </li>
-                            <li>\u70B9\u51FB\u786E\u5B9A\u4FDD\u5B58\uFF0C\u91CD\u542F Ollama</li>
-                        </ol>
-
-                        <h3 style="${h3Style}">\u{1F34E} macOS \u914D\u7F6E</h3>
-                        <div style="margin-bottom: 5px;">\u6253\u5F00\u7EC8\u7AEF\u8FD0\u884C\u4EE5\u4E0B\u547D\u4EE4\uFF0C\u7136\u540E\u91CD\u542F Ollama\uFF1A</div>
-                        <code style="${commonStyle}">
-                            launchctl setenv OLLAMA_HOST "0.0.0.0"<br>
-                            launchctl setenv OLLAMA_ORIGINS "*"
-                        </code>
-
-                        <h3 style="${h3Style}">\u{1F427} Linux (systemd) \u914D\u7F6E</h3>
-                        <div style="margin-bottom: 5px;">1. \u7F16\u8F91\u670D\u52A1\u914D\u7F6E: <code style="background:rgba(255,255,255,0.1); px-1">sudo systemctl edit ollama.service</code></div>
-                        <div style="margin-bottom: 5px;">2. \u5728 <code style="color:#aaa">[Service]</code> \u4E0B\u65B9\u6DFB\u52A0\uFF1A</div>
-                        <code style="${commonStyle}">
-                            [Service]<br>
-                            Environment="OLLAMA_HOST=0.0.0.0"<br>
-                            Environment="OLLAMA_ORIGINS=*"
-                        </code>
-                        <div style="margin-top: 5px;">3. \u91CD\u542F\u670D\u52A1: <code style="background:rgba(255,255,255,0.1); px-1">sudo systemctl daemon-reload && sudo systemctl restart ollama</code></div>
-                    </div>
-
-                    <div style="text-align: center;">
-                        <div class="error-dialog-close" style="margin-top: 10px; font-size: 14px; color: #fe2c55; cursor: pointer; text-decoration: underline;">\u5173\u95ED</div>
-                    </div>
-                `;
-      }
+      dialog.innerHTML = `
+                <div style="font-size:18px;margin-bottom:16px">\u26A0\uFE0F ${this.escapeHtml(providerName)} \u8C03\u7528\u5931\u8D25\uFF0CAI \u559C\u597D\u5DF2\u5173\u95ED</div>
+                ${this.buildAiErrorDetails(errorDetails)}
+                <button class="error-dialog-close" style="color:white;background:#fe2c55;padding:6px 20px;border:0;border-radius:5px;cursor:pointer">\u5173\u95ED</button>
+            `;
       document.body.appendChild(dialog);
-      dialog.querySelector(".error-dialog-close").addEventListener("click", () => {
-        dialog.remove();
-      });
-      const guideBtn = dialog.querySelector(".zhipu-guide-btn");
-      if (guideBtn) {
-        guideBtn.addEventListener("click", () => {
-          dialog.remove();
-          _UIFactory.showZhipuGuideDialog();
-        });
-      }
+      dialog.querySelector(".error-dialog-close").onclick = () => dialog.remove();
       dialog.addEventListener("click", (e) => {
         if (e.target === dialog)
           dialog.remove();
@@ -2710,185 +2883,7 @@
       });
     }
     showAiPreferenceDialog() {
-      const aiConfig = this.config.get("aiPreference");
-      const currentContent = aiConfig.content;
-      const currentProvider = aiConfig.provider;
-      const currentOllamaModel = aiConfig.model;
-      const currentZhipuApiKey = aiConfig.zhipuApiKey;
-      const currentZhipuModel = aiConfig.zhipuModel;
-      const autoLikeEnabled = aiConfig.autoLike;
-      const zhipuModels = [
-        { value: "glm-4.6v-flash", label: "GLM-4.6V-Flash (\u514D\u8D39, \u9AD8\u5CF0\u671F\u4E0D\u7A33\u5B9A)" },
-        { value: "glm-4.6v-flashx", label: "GLM-4.6V-FlashX (\u4ED8\u8D39,\u6BD4GLM-4.6V\u54CD\u5E94\u5FEB)" },
-        { value: "glm-4.6v", label: "GLM-4.6V (\u4ED8\u8D39)" }
-      ];
-      const isZhipuCustomModel = !zhipuModels.some((m) => m.value === currentZhipuModel);
-      const ollamaModels = ["qwen3-vl:4b", "qwen2.5vl:7b"];
-      const isOllamaCustomModel = !ollamaModels.includes(currentOllamaModel);
-      const selectStyle = `width: 100%; padding: 8px; background: rgba(255, 255, 255, 0.1); color: white; border: 1px solid rgba(255, 255, 255, 0.3); border-radius: 4px; appearance: none; cursor: pointer;`;
-      const inputStyle = `width: 100%; padding: 8px; background: rgba(255, 255, 255, 0.1); color: white; border: 1px solid rgba(255, 255, 255, 0.3); border-radius: 4px;`;
-      const labelStyle = `color: rgba(255, 255, 255, 0.7); font-size: 12px; display: block; margin-bottom: 5px;`;
-      const content = `
-                <!-- \u60F3\u770B\u7684\u5185\u5BB9 -->
-                <div style="margin-bottom: 15px;">
-                    <label style="${labelStyle}">\u60F3\u770B\u4EC0\u4E48\u5185\u5BB9\uFF1F\uFF08\u4F8B\u5982\uFF1A\u9732\u8138\u7684\u7F8E\u5973\u3001\u732B\u54AA\uFF09</label>
-                    <input type="text" class="ai-content-input" value="${currentContent}" placeholder="\u8F93\u5165\u4F60\u60F3\u770B\u7684\u5185\u5BB9" style="${inputStyle}">
-                </div>
-
-                <!-- \u670D\u52A1\u5546\u9009\u62E9 -->
-                <div style="margin-bottom: 15px;">
-                    <label style="${labelStyle}">AI\u670D\u52A1\u5546</label>
-                    <div style="position: relative;">
-                        <select class="ai-provider-select" style="${selectStyle}">
-                            <option value="ollama" style="background: rgba(0, 0, 0, 0.9); color: white;" ${currentProvider === "ollama" ? "selected" : ""}>Ollama (\u672C\u5730\u90E8\u7F72\uFF0C\u63A8\u8350)</option>
-                            <option value="zhipu" style="background: rgba(0, 0, 0, 0.9); color: white;" ${currentProvider === "zhipu" ? "selected" : ""}>\u667A\u8C31AI (\u5728\u7EBF)</option>
-                        </select>
-                        <span style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); pointer-events: none; color: rgba(255, 255, 255, 0.5);">\u25BC</span>
-                    </div>
-                </div>
-
-                <!-- Ollama \u914D\u7F6E\u533A\u57DF -->
-                <div class="ollama-config-section" style="display: ${currentProvider === "ollama" ? "block" : "none"}; padding: 15px; background: rgba(255, 255, 255, 0.03); border-radius: 8px; margin-bottom: 15px;">
-                    <label style="${labelStyle}">Ollama \u6A21\u578B\u9009\u62E9</label>
-                    <div style="position: relative;">
-                        <select class="ollama-model-select" style="${selectStyle}">
-                            <option value="qwen3-vl:4b" style="background: rgba(0, 0, 0, 0.9); color: white;" ${currentOllamaModel === "qwen3-vl:4b" ? "selected" : ""}>qwen3-vl:4b (\u63A8\u8350)</option>
-                            <option value="qwen2.5vl:7b" style="background: rgba(0, 0, 0, 0.9); color: white;" ${currentOllamaModel === "qwen2.5vl:7b" ? "selected" : ""}>qwen2.5vl:7b</option>
-                            <option value="custom" style="background: rgba(0, 0, 0, 0.9); color: white;" ${isOllamaCustomModel ? "selected" : ""}>\u81EA\u5B9A\u4E49\u6A21\u578B</option>
-                        </select>
-                        <span style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); pointer-events: none; color: rgba(255, 255, 255, 0.5);">\u25BC</span>
-                    </div>
-                    <input type="text" class="ollama-model-input" value="${isOllamaCustomModel ? currentOllamaModel : ""}" placeholder="\u8F93\u5165\u81EA\u5B9A\u4E49\u6A21\u578B\u540D\u79F0"
-                        style="${inputStyle} margin-top: 10px; display: ${isOllamaCustomModel ? "block" : "none"};">
-                    <div style="color: rgba(255, 255, 255, 0.5); font-size: 11px; margin-top: 10px;">
-                        \u63D0\u793A\uFF1A\u9700\u8981\u5B89\u88C5 <a href="https://ollama.com/" target="_blank" style="color: #fe2c55; text-decoration: underline;">Ollama</a> \u5E76\u4E0B\u8F7D\u89C6\u89C9\u6A21\u578B
-                    </div>
-                </div>
-
-                <!-- \u667A\u8C31\u914D\u7F6E\u533A\u57DF -->
-                <div class="zhipu-config-section" style="display: ${currentProvider === "zhipu" ? "block" : "none"}; padding: 15px; background: rgba(255, 255, 255, 0.03); border-radius: 8px; margin-bottom: 15px;">
-                    <label style="${labelStyle}">API Key</label>
-                    <input type="password" class="zhipu-apikey-input" value="${currentZhipuApiKey}" placeholder="\u8F93\u5165\u667A\u8C31 API Key" style="${inputStyle}">
-                    <div style="color: rgba(255, 255, 255, 0.5); font-size: 11px; margin-top: 8px;">
-                        \u524D\u5F80 <a href="https://www.bigmodel.cn/invite?icode=GrgfvImGKwdq1i6nWogBXQZ3c5owLmCCcMQXWcJRS8E%3D" target="_blank" style="color: #fe2c55; text-decoration: underline;">\u667A\u8C31</a> \u6CE8\u518C\u83B7\u53D6\u514D\u8D39 API Key\uFF0C
-                        <span class="zhipu-guide-trigger" style="color: #fe2c55; cursor: pointer; text-decoration: underline;">\u67E5\u770B\u6559\u7A0B</span>
-                    </div>
-
-                    <label style="${labelStyle} margin-top: 15px;">\u6A21\u578B\u9009\u62E9</label>
-                    <div style="position: relative;">
-                        <select class="zhipu-model-select" style="${selectStyle}">
-                            ${zhipuModels.map((m) => `<option value="${m.value}" style="background: rgba(0, 0, 0, 0.9); color: white;" ${currentZhipuModel === m.value ? "selected" : ""}>${m.label}</option>`).join("")}
-                            <option value="custom" style="background: rgba(0, 0, 0, 0.9); color: white;" ${isZhipuCustomModel ? "selected" : ""}>\u81EA\u5B9A\u4E49\u6A21\u578B</option>
-                        </select>
-                        <span style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); pointer-events: none; color: rgba(255, 255, 255, 0.5);">\u25BC</span>
-                    </div>
-                    <input type="text" class="zhipu-model-input" value="${isZhipuCustomModel ? currentZhipuModel : ""}" placeholder="\u8F93\u5165\u81EA\u5B9A\u4E49\u6A21\u578B\u540D\u79F0"
-                        style="${inputStyle} margin-top: 10px; display: ${isZhipuCustomModel ? "block" : "none"};">
-                    <div style="color: rgba(255, 255, 255, 0.5); font-size: 11px; margin-top: 10px; line-height: 1.7;">
-                        <div>\u65E0\u8D44\u6E90\u5305\u65F6\u81EA\u52A8\u6309\u76EE\u5F55\u4EF7\u6263\u667A\u8C31\u7684\u8D26\u6237\u4F59\u989D</div>
-                        <div style="margin-top: 6px;">\u63A8\u8350\u7279\u60E0\u4E13\u533A\u7684\u8FD9\u4E24\u4E2A\u5957\u9910</div>
-                        <div>GLM-4.6V-FlashX\uFF1A2.9 \u5143 / 1000 \u4E07 token</div>
-                        <div>GLM-4.6V\uFF1A5.9 \u5143 / 1000 \u4E07 token</div>
-                        <div style="margin-top: 6px;">\u8FD9\u662F\u6211\u5728 2026 \u5E74 3 \u6708 12 \u65E5\u770B\u5230\u7684\u6D3B\u52A8\u63A8\u8350\uFF0C\u6D3B\u52A8\u53EF\u80FD\u53D8\u5316\u3002</div>
-                        <div>\u5982\u53D8\u5316\u8BF7\u81EA\u884C\u67E5\u9605\u667A\u8C31\u5B98\u65B9\u6587\u6863\uFF0C\u9009\u62E9\u65B0\u7684\u6A21\u578B\u6216\u4F18\u60E0\u5957\u9910\u3002</div>
-                    </div>
-                </div>
-
-                <!-- \u81EA\u52A8\u70B9\u8D5E\u9009\u9879 -->
-                <div style="margin-bottom: 15px; padding: 10px; background: rgba(255, 255, 255, 0.05); border-radius: 6px;">
-                    <label style="display: flex; align-items: center; cursor: pointer; color: white; font-size: 13px;">
-                        <input type="checkbox" class="auto-like-checkbox" ${autoLikeEnabled ? "checked" : ""} style="margin-right: 8px; transform: scale(1.2);">
-                        AI\u5224\u5B9A\u4E3A\u559C\u6B22\u7684\u5185\u5BB9\u5C06\u81EA\u52A8\u70B9\u8D5E\uFF08Z\u952E\uFF09
-                    </label>
-                    <div style="color: rgba(255, 255, 255, 0.5); font-size: 11px; margin-top: 5px; margin-left: 24px;">
-                        \u5E2E\u52A9\u6296\u97F3\u7B97\u6CD5\u4E86\u89E3\u4F60\u559C\u6B22\u6B64\u7C7B\u5185\u5BB9
-                    </div>
-                </div>
-            `;
-      const dialog = UIFactory.createDialog("ai-preference-dialog", "\u8BBE\u7F6EAI\u559C\u597D", content, () => {
-        const contentInput = dialog.querySelector(".ai-content-input");
-        const providerSelect2 = dialog.querySelector(".ai-provider-select");
-        const autoLikeCheckbox = dialog.querySelector(".auto-like-checkbox");
-        const contentValue = contentInput.value.trim();
-        const providerValue = providerSelect2.value;
-        if (!contentValue) {
-          alert("\u8BF7\u8F93\u5165\u60F3\u770B\u7684\u5185\u5BB9");
-          return false;
-        }
-        if (providerValue === "zhipu") {
-          const apiKeyInput = dialog.querySelector(".zhipu-apikey-input");
-          const zhipuModelSelect2 = dialog.querySelector(".zhipu-model-select");
-          const zhipuModelInput2 = dialog.querySelector(".zhipu-model-input");
-          const apiKey = apiKeyInput.value.trim();
-          if (!apiKey) {
-            alert("\u8BF7\u8F93\u5165\u667A\u8C31 API Key\n\n\u{1F449} \u524D\u5F80\u667A\u8C31\u5F00\u653E\u5E73\u53F0\u514D\u8D39\u6CE8\u518C\u83B7\u53D6");
-            UIFactory.showZhipuGuideDialog();
-            return false;
-          }
-          let zhipuModel = zhipuModelSelect2.value === "custom" ? zhipuModelInput2.value.trim() : zhipuModelSelect2.value;
-          if (!zhipuModel) {
-            alert("\u8BF7\u9009\u62E9\u6216\u8F93\u5165\u6A21\u578B\u540D\u79F0");
-            return false;
-          }
-          this.config.saveZhipuApiKey(apiKey);
-          this.config.saveZhipuModel(zhipuModel);
-        } else {
-          const ollamaModelSelect2 = dialog.querySelector(".ollama-model-select");
-          const ollamaModelInput2 = dialog.querySelector(".ollama-model-input");
-          let ollamaModel = ollamaModelSelect2.value === "custom" ? ollamaModelInput2.value.trim() : ollamaModelSelect2.value;
-          if (!ollamaModel) {
-            alert("\u8BF7\u9009\u62E9\u6216\u8F93\u5165\u6A21\u578B\u540D\u79F0");
-            return false;
-          }
-          this.config.saveAiModel(ollamaModel);
-        }
-        this.config.saveAiContent(contentValue);
-        this.config.saveAiProvider(providerValue);
-        this.config.saveAutoLikeSetting(autoLikeCheckbox.checked);
-        const providerName = providerValue === "zhipu" ? "\u667A\u8C31AI" : "Ollama";
-        this.notificationManager.showMessage(`\u{1F916} AI\u559C\u597D: \u5DF2\u5207\u6362\u5230 ${providerName}`);
-        return true;
-      });
-      if (!dialog)
-        return;
-      const providerSelect = dialog.querySelector(".ai-provider-select");
-      const ollamaSection = dialog.querySelector(".ollama-config-section");
-      const zhipuSection = dialog.querySelector(".zhipu-config-section");
-      providerSelect.addEventListener("change", (e) => {
-        const isZhipu = e.target.value === "zhipu";
-        ollamaSection.style.display = isZhipu ? "none" : "block";
-        zhipuSection.style.display = isZhipu ? "block" : "none";
-        if (isZhipu) {
-          const apiKeyInput = dialog.querySelector(".zhipu-apikey-input");
-          if (!apiKeyInput.value.trim()) {
-            UIFactory.showZhipuGuideDialog();
-          }
-        }
-      });
-      const ollamaModelSelect = dialog.querySelector(".ollama-model-select");
-      const ollamaModelInput = dialog.querySelector(".ollama-model-input");
-      ollamaModelSelect.addEventListener("change", (e) => {
-        ollamaModelInput.style.display = e.target.value === "custom" ? "block" : "none";
-        if (e.target.value !== "custom")
-          ollamaModelInput.value = "";
-      });
-      const zhipuModelSelect = dialog.querySelector(".zhipu-model-select");
-      const zhipuModelInput = dialog.querySelector(".zhipu-model-input");
-      zhipuModelSelect.addEventListener("change", (e) => {
-        zhipuModelInput.style.display = e.target.value === "custom" ? "block" : "none";
-        if (e.target.value !== "custom")
-          zhipuModelInput.value = "";
-      });
-      const guideTrigger = dialog.querySelector(".zhipu-guide-trigger");
-      if (guideTrigger) {
-        guideTrigger.addEventListener("click", (e) => {
-          e.stopPropagation();
-          UIFactory.showZhipuGuideDialog();
-        });
-      }
-      dialog.querySelector(".auto-like-checkbox").addEventListener("click", (e) => {
-        e.stopPropagation();
-      });
+      showAIProviderDialog(this, UIFactory);
     }
     showKeywordDialog() {
       const blockConfig = this.config.get("blockKeywords");
@@ -3159,7 +3154,6 @@
     constructor(videoController, config) {
       this.videoController = videoController;
       this.config = config;
-      this.API_URL = "http://localhost:11434/api/generate";
       this.checkSchedule = [0, 1e3, 2500, 4e3, 6e3, 8e3];
       this.requestEpoch = 0;
       this.reset();
@@ -3191,15 +3185,16 @@
       this.isProcessing = true;
       const epoch = this.requestEpoch;
       const videoKey = this.videoController.getCurrentVideoKey();
+      const provider = this.config.getAiProvider();
       try {
-        const base64Image = await this.captureFrame(videoEl, container);
+        const imageUrl = await this.captureFrame(videoEl, container);
         if (!this.isCurrentRequest(epoch, videoKey))
           return;
-        if (!base64Image) {
+        if (!imageUrl) {
           console.log("\u3010AI\u68C0\u6D4B\u3011\u622A\u56FE\u4E3A\u7A7A\uFF0C\u7B49\u5F85\u4E0B\u4E00\u8F6E\u91CD\u8BD5");
           return;
         }
-        const aiResponse = await this.callAI(base64Image);
+        const aiResponse = await classifyImage(provider, this.config.get("aiPreference").content, imageUrl);
         if (!this.isCurrentRequest(epoch, videoKey))
           return;
         this.handleResponse(aiResponse);
@@ -3208,8 +3203,7 @@
         if (!this.isCurrentRequest(epoch, videoKey))
           return;
         console.error("AI\u5224\u65AD\u529F\u80FD\u51FA\u9519:", error);
-        const provider = this.config.get("aiPreference").provider;
-        UIFactory.showErrorDialog(provider, this.extractErrorDetails(provider, error));
+        UIFactory.showErrorDialog(provider.name, error);
         this.config.setEnabled("aiPreference", false);
         UIManager.updateToggleButtons("ai-preference-button", false);
         this.stopChecking = true;
@@ -3241,7 +3235,7 @@
       canvas.height = targetHeight;
       const ctx = canvas.getContext("2d");
       ctx.drawImage(videoEl, 0, 0, targetWidth, targetHeight);
-      return canvas.toDataURL("image/jpeg", 0.8).split(",")[1];
+      return canvas.toDataURL("image/jpeg", 0.8);
     }
     async captureImageFrame(videoEl, container = null) {
       var _a;
@@ -3273,7 +3267,7 @@
         canvas.width = targetWidth;
         canvas.height = targetHeight;
         canvas.getContext("2d").drawImage(img, 0, 0, targetWidth, targetHeight);
-        return canvas.toDataURL("image/jpeg", 0.8).split(",")[1];
+        return canvas.toDataURL("image/jpeg", 0.8);
       } catch (e) {
         console.log("\u3010AI\u68C0\u6D4B\u3011\u56FE\u96C6\u622A\u56FE\u5931\u8D25:", e.message);
         return null;
@@ -3287,98 +3281,6 @@
         img.onerror = () => reject(new Error("\u56FE\u7247\u52A0\u8F7D\u5931\u8D25(\u53EF\u80FDCORS\u53D7\u9650)"));
         img.src = url;
       });
-    }
-    // 根据服务商选择调用方式
-    async callAI(base64Image) {
-      const provider = this.config.get("aiPreference").provider;
-      if (provider === "zhipu") {
-        return await this.callZhipuAI(base64Image);
-      } else {
-        return await this.callOllamaAI(base64Image);
-      }
-    }
-    // Ollama 本地 API 调用
-    async callOllamaAI(base64Image) {
-      var _a;
-      const content = this.config.get("aiPreference").content;
-      const model = this.config.get("aiPreference").model;
-      const response = await fetch(this.API_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model,
-          prompt: `\u8FD9\u662F${content}\u5417?\u56DE\u7B54\u300E\u662F\u300F\u6216\u8005\u300E\u4E0D\u662F\u300F,\u4E0D\u8981\u8BF4\u4EFB\u4F55\u591A\u4F59\u7684\u5B57\u7B26`,
-          images: [base64Image],
-          stream: false
-        })
-      });
-      if (!response.ok) {
-        throw new Error(`Ollama\u8BF7\u6C42\u5931\u8D25: ${response.status}`);
-      }
-      const result = await response.json();
-      return (_a = result.response) == null ? void 0 : _a.trim();
-    }
-    // 智谱 API 调用
-    async callZhipuAI(base64Image) {
-      var _a, _b, _c, _d;
-      const content = this.config.get("aiPreference").content;
-      const zhipuModel = this.config.get("aiPreference").zhipuModel;
-      const apiKey = this.config.get("aiPreference").zhipuApiKey;
-      if (!apiKey) {
-        throw new Error("\u667A\u8C31 API Key \u672A\u914D\u7F6E");
-      }
-      const response = await fetch("https://open.bigmodel.cn/api/paas/v4/chat/completions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${apiKey}`
-        },
-        body: JSON.stringify({
-          model: zhipuModel,
-          messages: [{
-            role: "user",
-            content: [
-              { type: "text", text: `\u8FD9\u662F${content}\u5417?\u56DE\u7B54\u300E\u662F\u300F\u6216\u8005\u300E\u4E0D\u662F\u300F,\u4E0D\u8981\u8BF4\u4EFB\u4F55\u591A\u4F59\u7684\u5B57\u7B26` },
-              { type: "image_url", image_url: { url: base64Image } }
-            ]
-          }],
-          stream: false
-        })
-      });
-      if (!response.ok) {
-        const errorText = await response.text();
-        let errorData = null;
-        try {
-          errorData = JSON.parse(errorText);
-        } catch (_) {
-          errorData = null;
-        }
-        const apiError = errorData == null ? void 0 : errorData.error;
-        const error = new Error(`\u667A\u8C31\u8BF7\u6C42\u5931\u8D25: ${response.status}${(apiError == null ? void 0 : apiError.code) ? ` (${apiError.code})` : ""} - ${(apiError == null ? void 0 : apiError.message) || errorText}`);
-        error.provider = "zhipu";
-        error.status = response.status;
-        error.apiCode = (apiError == null ? void 0 : apiError.code) || "";
-        error.apiMessage = (apiError == null ? void 0 : apiError.message) || "";
-        error.rawResponse = errorText;
-        throw error;
-      }
-      const result = await response.json();
-      let answer = ((_d = (_c = (_b = (_a = result.choices) == null ? void 0 : _a[0]) == null ? void 0 : _b.message) == null ? void 0 : _c.content) == null ? void 0 : _d.trim()) || "";
-      answer = answer.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
-      return answer;
-    }
-    extractErrorDetails(provider, error) {
-      if (provider === "zhipu") {
-        return {
-          status: (error == null ? void 0 : error.status) || "",
-          code: (error == null ? void 0 : error.apiCode) || "",
-          message: (error == null ? void 0 : error.apiMessage) || (error == null ? void 0 : error.message) || "\u672A\u77E5\u9519\u8BEF",
-          rawResponse: (error == null ? void 0 : error.rawResponse) || ""
-        };
-      }
-      return {
-        message: (error == null ? void 0 : error.message) || "\u672A\u77E5\u9519\u8BEF"
-      };
     }
     handleResponse(aiResponse) {
       const content = this.config.get("aiPreference").content;
@@ -3583,6 +3485,7 @@
       this.videoController = new VideoController(this.notificationManager, this.statsTracker);
       this.uiManager = new UIManager(this.config, this.videoController, this.notificationManager, this.statsTracker);
       this.aiDetector = new AIDetector(this.videoController, this.config);
+      this.uiManager.onAiSettingsSaved = () => this.aiDetector.reset();
       this.strategies = new VideoDetectionStrategies(this.config, this.videoController, this.notificationManager, this.statsTracker);
       this.lastVideoUrl = "";
       this.videoStartTime = 0;
@@ -4796,8 +4699,8 @@
     }));
   }
   function patchHistoryMethod(methodName) {
-    const original = window.history[methodName];
-    window.history[methodName] = function(...args) {
+    const original = unsafeWindow.history[methodName];
+    unsafeWindow.history[methodName] = function(...args) {
       const result = original.apply(this, args);
       notifyRouteChange();
       return result;

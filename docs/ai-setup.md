@@ -1,12 +1,12 @@
 # AI 功能配置
 
-如需使用 AI 智能筛选功能，可选择以下任一方式。
+点击工具栏的「AI喜好」文字打开设置。首次使用时，列表中已有 Ollama 和智谱。升级后会保留原有的选择、模型和智谱密钥。
 
 ## 方式一：智谱 AI
 
 1. 点击 [注册智谱账号](https://www.bigmodel.cn/invite?icode=GrgfvImGKwdq1i6nWogBXQZ3c5owLmCCcMQXWcJRS8E%3D) 创建账号并获取 API Key
-2. 在脚本设置中选择“智谱 AI”服务商
-3. 粘贴 API Key，选择模型即可使用
+2. 点击「智谱」右侧的「编辑」
+3. 粘贴 API Key，选择视觉模型，默认使用 `glm-4.6v-flash`
 
 可选模型：
 
@@ -33,50 +33,28 @@
 下载并安装 [Ollama](https://ollama.com/)，然后拉取视觉模型：
 
 ```bash
-ollama pull qwen3-vl:8b
+ollama pull qwen3-vl:4b
 ```
 
-### 2. 配置跨域访问
+### 2. 核对本地模型
 
-由于脚本需要从浏览器访问本地 Ollama API，因此必须允许跨域。
+点击「Ollama」右侧的「编辑」，确认地址为 `http://localhost:11434/v1`，模型名与本地安装的模型一致。默认无需填写 API Key。油猴请求访问本机时请选择允许，无需将 Ollama 开放到局域网。
 
-#### Windows
+## 方式三：BASALT 本地部署
 
-1. 打开“控制面板” -> “系统” -> “高级系统设置” -> “环境变量”
-2. 在“用户变量”中新增以下两个变量：
-3. `OLLAMA_HOST=0.0.0.0`
-4. `OLLAMA_ORIGINS=*`
-5. 保存后重启 Ollama
+启动本地 BASALT 并加载视觉模型。在「添加提供商」中点击「BASALT」，核对预填地址 `http://127.0.0.1:8081/v1` 和模型 `qwen4-35b-a3b`，填写本地服务的 API Key。
 
-#### macOS
+## 方式四：自定义提供商
 
-打开终端执行：
+在「添加提供商」中选择「自定义」，填写名称、Base URL、视觉模型及服务要求的 API Key。脚本会自动追加 `/chat/completions`，服务需支持 OpenAI 兼容的图片输入。除 `localhost`、`127.0.0.1` 和 `open.bigmodel.cn` 外，其他域名需允许抖音网页跨域请求。
 
-```bash
-launchctl setenv OLLAMA_HOST "0.0.0.0"
-launchctl setenv OLLAMA_ORIGINS "*"
-```
+## 测试与启用
 
-然后重启 Ollama 应用。
+1. 点击「测试连接」，脚本会发送一张生成的红色图片。在线服务可能按一次图片请求计费。
+2. 点击「应用到列表」，选中要使用的提供商，填写想看的内容并点击「保存」。
+3. 打开「AI喜好」开关。脚本会把画面截图和喜好文本发送给选中的服务。请仅使用可信地址。
 
-#### Linux
-
-如果使用 systemd 运行 Ollama：
-
-1. 编辑服务配置：`sudo systemctl edit ollama.service`
-2. 在 `[Service]` 下添加：
-
-```ini
-[Service]
-Environment="OLLAMA_HOST=0.0.0.0"
-Environment="OLLAMA_ORIGINS=*"
-```
-
-3. 重启服务：
-
-```bash
-sudo systemctl daemon-reload && sudo systemctl restart ollama
-```
+API Key 以明文保存在当前设置中。启用目录同步后，密钥会写入 `脚本设置.json`，请勿分享该文件。
 
 ## 返回首页
 
